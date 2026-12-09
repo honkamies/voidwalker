@@ -241,6 +241,8 @@ function getOrCreateTabEntry(tabId) {
       telemetryPoisoned: 0,
       fingerprintsSpoofed: 0,
       chaffSent: 0,
+      fightbackCount: 0,
+      fightbackSignals: [],
       detectedCmp: 'Scanning...',
       trackedCookies: {},
       logs: []
@@ -356,7 +358,29 @@ function recordVoidwalkerEvent(tabId, eventType, detail, senderUrl) {
     globalStats.reInjectionsBlocked = (globalStats.reInjectionsBlocked || 0) + 1;
     if (d.name) {
       upsertTabTrackedCookie(entry, d.name, d.lockedValue, d.source || 'JS', true);
+      const tracked = entry.trackedCookies[d.name];
+      if (tracked && tracked.reInjectionsBlocked === 5) {
+        if (!Array.isArray(entry.fightbackSignals)) entry.fightbackSignals = [];
+        entry.fightbackCount = (entry.fightbackCount || 0) + 1;
+        entry.fightbackSignals.unshift({
+          vector: 'cookie-war',
+          severity: 'warn',
+          summary: `Cookie War: '${d.name}' attempted overwrite 5+ times`,
+          time: new Date().toLocaleTimeString()
+        });
+        if (entry.fightbackSignals.length > 20) entry.fightbackSignals.length = 20;
+      }
     }
+  } else if (eventType === 'FIGHTBACK_DETECTED') {
+    if (!Array.isArray(entry.fightbackSignals)) entry.fightbackSignals = [];
+    entry.fightbackCount = (entry.fightbackCount || 0) + 1;
+    entry.fightbackSignals.unshift({
+      vector: d.vector || 'anti-spoof',
+      severity: d.severity || 'warn',
+      summary: d.summary || 'Site fightback signal detected',
+      time: new Date().toLocaleTimeString()
+    });
+    if (entry.fightbackSignals.length > 20) entry.fightbackSignals.length = 20;
   } else if (eventType === 'TELEMETRY_POISONED') {
     entry.telemetryPoisoned++;
     globalStats.telemetryPoisoned++;

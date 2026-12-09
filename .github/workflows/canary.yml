@@ -1,0 +1,135 @@
+name: Voidwalker Adversarial Canary
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    # Weekly Monday 06:00 UTC regression & Chromium engine check
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  adversarial-canary:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Playwright Chromium
+        run: |
+          npm init -y > /dev/null
+          npm install --no-save playwright
+          npx playwright install chromium
+
+      - name: Prepare Chromium Manifest Copy
+        run: |
+          python3 - << 'PY'
+          import json, shutil, os
+          os.makedirs("/tmp/vw-ext", exist_ok=True)
+          for item in ["src", "popup", "icons", "welcome", "test-lab.html"]:
+              dst = os.path.join("/tmp/vw-ext", item)
+              if os.path.isdir(item):
+                  shutil.copytree(item, dst, dirs_exist_ok=True)
+              else:
+                  shutil.copy2(item, dst)
+          with open("manifest.json", "r", encoding="utf-8") as f:
+              m = json.load(f)
+          m["background"] = {"service_worker": "src/background.js"}
+          with open("/tmp/vw-ext/manifest.json", "w", encoding="utf-8") as f:
+              json.dump(m, f, indent=2)
+          PY
+
+      - name: Run Voidwalker Adversarial & Stealth Suite in Chromium
+        run: |
+          xvfb-run --auto-servernum node - << 'JS'
+          const http = require('http');
+          const fs = require('fs');
+          const path = require('path');
+          const { chromium } = require('playwright');
+
+          (async () => {
+            const html = fs.readFileSync(path.resolve('test-lab.html'), 'utf8');
+            const server = http.createServer((req, res) => {
+              res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+              res.end(html);
+            });
+            await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+            const port = server.address().port;
+
+            const userDataDir = '/tmp/vw-chrome-profile';
+            const extPath = '/tmp/vw-ext';
+            const context = await chromium.launchPersistentContext(userDataDir, {
+              headless: false,
+              args: [
+                `--disable-extensions-except=${extPath}`,
+                `--load-extension=${extPath}`,
+                '--no-sandbox'
+              ]
+            });
+
+            const consoleWarnings = [];
+            const page = await context.newPage();
+            page.on('console', (msg) => {
+              const txt = msg.text();
+              if (/willReadFrequently/i.test(txt)) {
+                consoleWarnings.push(txt);
+              }
+            });
+
+            await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'domcontentloaded' });
+            await page.waitForTimeout(1500);
+
+            const results = await page.evaluate(async () => {
+              const suite = await window.__VW_RUN_ADVERSARIAL_SUITE__();
+              const wallHidden = document.getElementById('sp_message_container_test').style.display === 'none';
+              const cookieText = document.getElementById('probeCookie').innerText;
+              const reinjectText = document.getElementById('probeReinject').innerText;
+              return { suite, wallHidden, cookieText, reinjectText };
+            });
+
+            console.log('=== VOIDWALKER CANARY RESULTS ===');
+            console.log('Wall auto-unlocked:', results.wallHidden);
+            console.log('Adversarial checks:', results.suite.checks);
+            console.log('willReadFrequently warnings:', consoleWarnings.length);
+
+            await context.close();
+            server.close();
+
+            if (!results.wallHidden) {
+              throw new Error('Consent wall failed to auto-unlock!');
+            }
+            if (!results.suite.allPassed) {
+              throw new Error('Adversarial stealth suite failed: ' + results.suite.checks.join(', '));
+            }
+            if (consoleWarnings.length > 0) {
+              throw new Error('Canvas willReadFrequently warning detected: ' + consoleWarnings[0]);
+            }
+            console.log('ALL CANARY CHECKS PASSED!');
+          })().catch((err) => {
+            console.error(err);
+            process.exit(1);
+          });
+          JS
+
+      - name: Open Canary Alert Issue on Scheduled Failure
+        if: failure() && github.event_name == 'schedule'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: '🚨 Voidwalker Weekly Canary Failed',
+              body: `The automated weekly Chromium adversarial canary failed.\n\nRun URL: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}\n\nThis may indicate a Chromium engine change or stealth regression.`
+            });

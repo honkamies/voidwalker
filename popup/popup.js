@@ -99,9 +99,15 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   const btnRotatePoison = document.getElementById('btnRotatePoison');
   const btnClearLog = document.getElementById('btnClearLog');
+  const fightbackSection = document.getElementById('fightbackSection');
+  const fightbackCountBadge = document.getElementById('fightbackCountBadge');
+  const fightbackFeed = document.getElementById('fightbackFeed');
+  const btnCopyDiagnostic = document.getElementById('btnCopyDiagnostic');
 
   let activeTab = null;
   let activeHost = '';
+  let lastRenderedState = null;
+  let lastFightbackKey = '';
   let disabledDomains = [];
   let isLedgerExpanded = false;
   let isLogExpanded = false;
@@ -494,6 +500,37 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
       }
 
+      if (fightbackFeed && fightbackCountBadge) {
+        const signals = Array.isArray(tabStats.fightbackSignals) ? tabStats.fightbackSignals : [];
+        const fbCount = signals.length;
+        fightbackCountBadge.textContent = fbCount === 1 ? '1 alert' : `${fbCount} alerts`;
+        fightbackCountBadge.classList.toggle('has-alerts', fbCount > 0);
+        if (fightbackSection) {
+          fightbackSection.classList.toggle('alert-active', fbCount > 0);
+        }
+        const currentFbKey = fbCount > 0 ? signals.map((s) => `${s.time}|${s.vector}|${s.summary}`).join(';') : '__empty__';
+        if (currentFbKey !== lastFightbackKey) {
+          lastFightbackKey = currentFbKey;
+          if (fbCount === 0) {
+            fightbackFeed.innerHTML = '<div class="log-empty">No anti-spoof probes or site fightback detected.</div>';
+          } else {
+            fightbackFeed.innerHTML = '';
+            for (const sig of signals.slice(0, 8)) {
+              const div = document.createElement('div');
+              div.className = `fightback-item sev-${sig.severity || 'warn'}`;
+              const timeSpan = document.createElement('span');
+              timeSpan.className = 'log-time';
+              timeSpan.textContent = `[${sig.time}]`;
+              const textSpan = document.createElement('span');
+              textSpan.textContent = sig.summary;
+              div.appendChild(timeSpan);
+              div.appendChild(textSpan);
+              fightbackFeed.appendChild(div);
+            }
+          }
+        }
+      }
+
       if (logFeed) {
         if (Array.isArray(tabStats.logs) && tabStats.logs.length > 0) {
           const visibleLogs = isLogExpanded ? tabStats.logs : tabStats.logs.slice(0, 3);
@@ -537,6 +574,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       },
       (res) => {
         if (res) {
+          lastRenderedState = res;
           renderUI(res);
           if (!hasRequestedUpdateCheck && (!res.updateInfo || !res.updateInfo.lastChecked)) {
             hasRequestedUpdateCheck = true;
@@ -686,6 +724,40 @@ document.addEventListener('DOMContentLoaded', async () => {
       refreshState();
     });
   });
+
+  if (btnCopyDiagnostic) {
+    btnCopyDiagnostic.addEventListener('click', async () => {
+      try {
+        const manifest = chrome.runtime.getManifest();
+        const st = (lastRenderedState && lastRenderedState.tabStats) || {};
+        const report = {
+          voidwalkerVersion: (manifest && manifest.version) || 'unknown',
+          capturedAt: new Date().toISOString(),
+          domain: activeHost || (activeDomainEl ? activeDomainEl.textContent : 'unknown'),
+          excluded: isCurrentSiteExcluded(),
+          detectedCmp: st.detectedCmp || 'none',
+          counters: {
+            wallsDefeated: st.wallsDefeated || 0,
+            cookiesMutated: st.cookiesMutated || 0,
+            reInjectionsBlocked: st.reInjectionsBlocked || 0,
+            telemetryPoisoned: st.telemetryPoisoned || 0,
+            fingerprintsSpoofed: st.fingerprintsSpoofed || 0,
+            chaffSent: st.chaffSent || 0,
+            fightbackCount: st.fightbackCount || 0
+          },
+          trackedCookieNames: st.trackedCookies ? Object.keys(st.trackedCookies) : [],
+          fightbackSignals: Array.isArray(st.fightbackSignals) ? st.fightbackSignals : [],
+          recentEvents: Array.isArray(st.logs) ? st.logs.slice(0, 15) : []
+        };
+        await navigator.clipboard.writeText(JSON.stringify(report, null, 2));
+        const orig = btnCopyDiagnostic.textContent;
+        btnCopyDiagnostic.textContent = '\u2713 Copied!';
+        setTimeout(() => {
+          btnCopyDiagnostic.textContent = orig;
+        }, 1400);
+      } catch (_) {}
+    });
+  }
 
   refreshState();
   setInterval(refreshState, 1200);

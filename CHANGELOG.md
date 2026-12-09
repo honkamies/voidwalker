@@ -4,6 +4,25 @@ All notable changes to the Voidwalker browser extension are documented in this f
 
 ---
 
+## [v1.1.3] - 2026-12-09
+
+### 🚀 Added
+- **Full Silent Audio, `OffscreenCanvas`, and WebGL 3D `readPixels` Coverage:**
+  - Hooked `AudioBuffer.prototype.copyFromChannel` (deduplicated with `getChannelData`) plus all remaining `AnalyserNode` readbacks (`getByteFrequencyData`, `getFloatTimeDomainData`, `getByteTimeDomainData`) to defeat AliExpress-style silent oscillator audio fingerprinting across every Web Audio readback method.
+  - Hooked `OffscreenCanvas.prototype.convertToBlob`, `OffscreenCanvasRenderingContext2D.prototype.getImageData`, and `OffscreenCanvasRenderingContext2D.prototype.measureText`.
+  - Hooked `WebGLRenderingContext.prototype.readPixels` and `WebGL2RenderingContext.prototype.readPixels` to randomize 3D shader pixel output while safely ignoring PBO numeric offsets.
+- **Stealth Hardening Against Anti-Spoof "Lie Detectors":**
+  - Added `cloakNative()` (`Function.prototype.toString` cloaking via `WeakMap`) so all hooked Canvas, WebGL, Audio, Network, and Hardware APIs return `function <name>() { [native code] }`.
+  - Added `"match_about_blank": true` and `"match_origin_as_fallback": true` to `manifest.json` so hidden `about:blank` and `srcdoc` iframes spawned by fingerprinting scripts are hooked at `document_start`.
+- **In-Extension Fightback Radar & One-Click Site Diagnostic Report:**
+  - Detects and surfaces site fightback signals in real time: `.toString()` anti-spoof probes, cookie re-injection wars (`>=5` overwrite attempts), repeated CMP wall re-locks, and emerging tracking probes (`navigator.gpu.requestAdapter` WebGPU & `RTCPeerConnection.createOffer` WebRTC).
+  - Added a **Fightback Radar** panel and **📋 Copy Report** button in the popup that copies a privacy-safe JSON diagnostic snapshot for the active tab.
+- **Adversarial Lie-Detector Suite & Weekly GitHub Actions Canary:**
+  - Upgraded `test-lab.html` with an automated adversarial stealth benchmark (`window.__VW_RUN_ADVERSARIAL_SUITE__`).
+  - Added `.github/workflows/canary.yml` to run Voidwalker inside real Chromium on every push and on a weekly schedule, automatically opening a GitHub Issue if any stealth check or Chromium behavior regresses.
+
+---
+
 ## [v1.1.2] - 2026-11-12
 
 ### 🐛 Fixed

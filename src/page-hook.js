@@ -269,6 +269,66 @@
   });
 
   // ============================================================================
+  // 0A. STEALTH NATIVE-CODE CLOAKING & FIGHTBACK RADAR
+  // ============================================================================
+  const reportedFightbackSignals = new Set();
+  function reportFightback(signalKey, vector, summary, severity) {
+    if (!config.enabled) return;
+    if (reportedFightbackSignals.has(signalKey) || reportedFightbackSignals.size >= 25) return;
+    reportedFightbackSignals.add(signalKey);
+    emitEvent('FIGHTBACK_DETECTED', {
+      signalKey,
+      vector: vector || 'anti-spoof',
+      severity: severity || 'warn',
+      summary: summary || `Site fightback signal: ${signalKey}`
+    });
+  }
+
+  const cloakedNativeStrings = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
+  const cloakedFunctionNames = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
+  const origFnToString = Function.prototype.toString;
+
+  function cloakNative(fn, nativeName) {
+    if (typeof fn !== 'function') return fn;
+    const label = nativeName || fn.name || '';
+    try {
+      Object.defineProperty(fn, 'name', {
+        value: label,
+        configurable: true,
+        writable: false,
+        enumerable: false
+      });
+    } catch (_) {}
+    if (cloakedNativeStrings) {
+      cloakedNativeStrings.set(fn, `function ${label}() { [native code] }`);
+    }
+    if (cloakedFunctionNames) {
+      cloakedFunctionNames.set(fn, label || 'anonymous');
+    }
+    return fn;
+  }
+
+  try {
+    const wrappedToString = function toString() {
+      if (cloakedNativeStrings && cloakedNativeStrings.has(this)) {
+        const fnName = (cloakedFunctionNames && cloakedFunctionNames.get(this)) || 'API';
+        if (this !== wrappedToString) {
+          reportFightback(
+            `toString:${fnName}`,
+            'anti-spoof-probe',
+            `Anti-Spoof Probe: Site inspected .toString() on ${fnName}() \u2014 cloaked as [native code]`,
+            'high'
+          );
+        }
+        return cloakedNativeStrings.get(this);
+      }
+      return origFnToString.call(this);
+    };
+    cloakNative(wrappedToString, 'toString');
+    Function.prototype.toString = wrappedToString;
+  } catch (_) {}
+
+  // ============================================================================
   // 0B. ENCODING-UNIVERSAL TEXT NORMALIZER (UTF-8, Latin-1, Windows-1252, Mojibake, HTML Entities)
   // ============================================================================
   const MOJIBAKE_MAP = [
@@ -313,8 +373,18 @@
   // 1. STAGE 1: HEURISTIC CONSENT TRAP SNIFFER & SPOOFER
   // ============================================================================
   const detectedCMPs = new Set();
+  let cmpTriggerAttempts = 0;
 
   function reportCMP(name, action) {
+    cmpTriggerAttempts++;
+    if (cmpTriggerAttempts === 4) {
+      reportFightback(
+        `cmp:relock:${name}`,
+        'cmp-fightback',
+        `CMP Fightback: Consent wall (${name}) re-appeared multiple times after unlock`,
+        'warn'
+      );
+    }
     const key = `${name}:${action}`;
     if (detectedCMPs.has(key)) return;
     detectedCMPs.add(key);
@@ -1400,7 +1470,7 @@
   function setupTelemetryPoisoner() {
     if (navigator.sendBeacon) {
       const origSendBeacon = navigator.sendBeacon.bind(navigator);
-      navigator.sendBeacon = function (url, data) {
+      navigator.sendBeacon = cloakNative(function sendBeacon(url, data) {
         if (config.enabled && config.telemetryPoisoner && isTrackerEndpoint(url)) {
           const poisonedUrl = poisonUrlParams(url);
           const poisonedData = poisonPayloadBody(data);
@@ -1422,12 +1492,12 @@
         const safeUrl = typeof url === 'string' ? scrubLedgerValuesFromString(url) : url;
         const safeData = typeof data === 'string' ? scrubLedgerValuesFromString(data) : data;
         return origSendBeacon(safeUrl, safeData);
-      };
+      }, 'sendBeacon');
     }
 
     if (window.fetch) {
       const origFetch = window.fetch.bind(window);
-      window.fetch = function (input, init) {
+      window.fetch = cloakNative(function fetch(input, init) {
         const urlStr = typeof input === 'string' ? input : input && input.url ? input.url : '';
         if (config.enabled && config.telemetryPoisoner && isTrackerEndpoint(urlStr)) {
           const poisonedUrl = poisonUrlParams(urlStr);
@@ -1464,13 +1534,13 @@
           setTimeout(enforceCookieLedgerWatchdog, 20);
           return res;
         });
-      };
+      }, 'fetch');
     }
 
     const origOpen = XMLHttpRequest.prototype.open;
     const origSend = XMLHttpRequest.prototype.send;
 
-    XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+    XMLHttpRequest.prototype.open = cloakNative(function open(method, url, ...rest) {
       this.__cgUrl = url;
       if (config.enabled && config.telemetryPoisoner && isTrackerEndpoint(url)) {
         this.__cgIsTracker = true;
@@ -1479,9 +1549,9 @@
       }
       const safeUrl = typeof url === 'string' ? scrubLedgerValuesFromString(url) : url;
       return origOpen.call(this, method, safeUrl, ...rest);
-    };
+    }, 'open');
 
-    XMLHttpRequest.prototype.send = function (body) {
+    XMLHttpRequest.prototype.send = cloakNative(function send(body) {
       this.addEventListener('readystatechange', () => {
         if (this.readyState === 2 || this.readyState === 4) {
           enforceCookieLedgerWatchdog();
@@ -1501,7 +1571,7 @@
       }
       const safeBody = typeof body === 'string' ? scrubLedgerValuesFromString(body) : body;
       return origSend.call(this, safeBody);
-    };
+    }, 'send');
   }
 
   setupTelemetryPoisoner();
@@ -1541,7 +1611,7 @@
       // with the willReadFrequently attribute set to true" warning on sites with aggressive bot/fraud telemetry.
       if (typeof HTMLCanvasElement !== 'undefined' && HTMLCanvasElement.prototype.getContext) {
         const origGetContext = HTMLCanvasElement.prototype.getContext;
-        HTMLCanvasElement.prototype.getContext = function (contextType, contextAttributes) {
+        HTMLCanvasElement.prototype.getContext = cloakNative(function getContext(contextType, contextAttributes) {
           if (contextType === '2d' && isFpLayerActive('fpCanvas')) {
             if (contextAttributes && typeof contextAttributes === 'object') {
               if (contextAttributes.willReadFrequently === undefined) {
@@ -1552,12 +1622,12 @@
             }
           }
           return origGetContext.call(this, contextType, contextAttributes);
-        };
+        }, 'getContext');
       }
 
       if (typeof OffscreenCanvas !== 'undefined' && OffscreenCanvas.prototype.getContext) {
         const origOffscreenGetContext = OffscreenCanvas.prototype.getContext;
-        OffscreenCanvas.prototype.getContext = function (contextType, contextAttributes) {
+        OffscreenCanvas.prototype.getContext = cloakNative(function getContext(contextType, contextAttributes) {
           if (contextType === '2d' && isFpLayerActive('fpCanvas')) {
             if (contextAttributes && typeof contextAttributes === 'object') {
               if (contextAttributes.willReadFrequently === undefined) {
@@ -1568,7 +1638,7 @@
             }
           }
           return origOffscreenGetContext.call(this, contextType, contextAttributes);
-        };
+        }, 'getContext');
       }
 
       const injectCanvasPixelNoise = (canvasEl) => {
@@ -1611,26 +1681,26 @@
         }
       };
 
-      HTMLCanvasElement.prototype.toDataURL = function (...args) {
+      HTMLCanvasElement.prototype.toDataURL = cloakNative(function toDataURL(...args) {
         if (isFpLayerActive('fpCanvas')) {
           injectCanvasPixelNoise(this);
           reportFingerprint('Canvas 2D', `Randomized Canvas 2D toDataURL hash (seed #${FAKE_PERSONA.canvasNoiseSeed})`);
         }
         return origToDataURL.apply(this, args);
-      };
+      }, 'toDataURL');
 
       if (origToBlob) {
-        HTMLCanvasElement.prototype.toBlob = function (...args) {
+        HTMLCanvasElement.prototype.toBlob = cloakNative(function toBlob(...args) {
           if (isFpLayerActive('fpCanvas')) {
             injectCanvasPixelNoise(this);
             reportFingerprint('Canvas Blob', `Randomized Canvas toBlob export (seed #${FAKE_PERSONA.canvasNoiseSeed})`);
           }
           return origToBlob.apply(this, args);
-        };
+        }, 'toBlob');
       }
 
       if (origGetImageData) {
-        CanvasRenderingContext2D.prototype.getImageData = function (sx, sy, sw, sh) {
+        CanvasRenderingContext2D.prototype.getImageData = cloakNative(function getImageData(sx, sy, sw, sh) {
           const imgData = origGetImageData.call(this, sx, sy, sw, sh);
           if (isFpLayerActive('fpCanvas') && imgData && imgData.data && imgData.data.length >= 16) {
             imgData.data[0] = (imgData.data[0] + FAKE_PERSONA.canvasNoiseSeed) % 256;
@@ -1638,11 +1708,11 @@
             reportFingerprint('Canvas ImageData', `Randomized raw Canvas getImageData pixel buffer`);
           }
           return imgData;
-        };
+        }, 'getImageData');
       }
 
       if (origMeasureText) {
-        CanvasRenderingContext2D.prototype.measureText = function (text) {
+        CanvasRenderingContext2D.prototype.measureText = cloakNative(function measureText(text) {
           const metrics = origMeasureText.call(this, text);
           if (!isFpLayerActive('fpCanvas') || !metrics) return metrics;
           return new Proxy(metrics, {
@@ -1654,30 +1724,102 @@
               return typeof val === 'function' ? val.bind(target) : val;
             }
           });
-        };
+        }, 'measureText');
+      }
+
+      // OffscreenCanvas export & readback protection (convertToBlob, getImageData, measureText)
+      if (typeof OffscreenCanvas !== 'undefined' && OffscreenCanvas.prototype.convertToBlob) {
+        const origConvertToBlob = OffscreenCanvas.prototype.convertToBlob;
+        OffscreenCanvas.prototype.convertToBlob = cloakNative(function convertToBlob(...args) {
+          if (isFpLayerActive('fpCanvas')) {
+            injectCanvasPixelNoise(this);
+            reportFingerprint('OffscreenCanvas Blob', `Randomized OffscreenCanvas convertToBlob export (seed #${FAKE_PERSONA.canvasNoiseSeed})`);
+          }
+          return origConvertToBlob.apply(this, args);
+        }, 'convertToBlob');
+      }
+
+      if (typeof OffscreenCanvasRenderingContext2D !== 'undefined') {
+        if (OffscreenCanvasRenderingContext2D.prototype.getImageData) {
+          const origOffscreenGetImageData = OffscreenCanvasRenderingContext2D.prototype.getImageData;
+          OffscreenCanvasRenderingContext2D.prototype.getImageData = cloakNative(function getImageData(sx, sy, sw, sh) {
+            const imgData = origOffscreenGetImageData.call(this, sx, sy, sw, sh);
+            if (isFpLayerActive('fpCanvas') && imgData && imgData.data && imgData.data.length >= 16) {
+              imgData.data[0] = (imgData.data[0] + FAKE_PERSONA.canvasNoiseSeed) % 256;
+              imgData.data[4] = (imgData.data[4] + ((FAKE_PERSONA.canvasNoiseSeed * 3) & 0xff)) % 256;
+              reportFingerprint('OffscreenCanvas ImageData', `Randomized OffscreenCanvas getImageData pixel buffer`);
+            }
+            return imgData;
+          }, 'getImageData');
+        }
+
+        if (OffscreenCanvasRenderingContext2D.prototype.measureText) {
+          const origOffscreenMeasureText = OffscreenCanvasRenderingContext2D.prototype.measureText;
+          OffscreenCanvasRenderingContext2D.prototype.measureText = cloakNative(function measureText(text) {
+            const metrics = origOffscreenMeasureText.call(this, text);
+            if (!isFpLayerActive('fpCanvas') || !metrics) return metrics;
+            return new Proxy(metrics, {
+              get(target, prop) {
+                if (prop === 'width') {
+                  return target.width + FAKE_PERSONA.fontJitterPx;
+                }
+                const val = target[prop];
+                return typeof val === 'function' ? val.bind(target) : val;
+              }
+            });
+          }, 'measureText');
+        }
       }
     } catch (_) {}
 
     // ------------------------------------------------------------------------
-    // 4B. WebGL 1 & WebGL 2 GPU Vendor / Renderer Cloaking
+    // 4B. WebGL 1 & WebGL 2 GPU Vendor / Renderer & readPixels Cloaking
     // ------------------------------------------------------------------------
     try {
       const hookWebGLProto = (proto, label) => {
-        if (!proto || typeof proto.getParameter !== 'function') return;
-        const origGetParam = proto.getParameter;
-        proto.getParameter = function (param) {
-          if (isFpLayerActive('fpWebGL')) {
-            if (param === 37445) {
-              reportFingerprint(label, `Spoofed ${label} GPU Vendor \u2192 ${FAKE_PERSONA.gpu.vendor}`);
-              return FAKE_PERSONA.gpu.vendor;
+        if (!proto) return;
+        if (typeof proto.getParameter === 'function') {
+          const origGetParam = proto.getParameter;
+          proto.getParameter = cloakNative(function getParameter(param) {
+            if (isFpLayerActive('fpWebGL')) {
+              if (param === 37445) {
+                reportFingerprint(label, `Spoofed ${label} GPU Vendor \u2192 ${FAKE_PERSONA.gpu.vendor}`);
+                return FAKE_PERSONA.gpu.vendor;
+              }
+              if (param === 37446) {
+                reportFingerprint(label, `Spoofed ${label} GPU Renderer \u2192 ${FAKE_PERSONA.gpu.renderer.slice(0, 32)}...`);
+                return FAKE_PERSONA.gpu.renderer;
+              }
             }
-            if (param === 37446) {
-              reportFingerprint(label, `Spoofed ${label} GPU Renderer \u2192 ${FAKE_PERSONA.gpu.renderer.slice(0, 32)}...`);
-              return FAKE_PERSONA.gpu.renderer;
+            return origGetParam.call(this, param);
+          }, 'getParameter');
+        }
+
+        if (typeof proto.readPixels === 'function') {
+          const origReadPixels = proto.readPixels;
+          proto.readPixels = cloakNative(function readPixels(...args) {
+            const res = origReadPixels.apply(this, args);
+            if (isFpLayerActive('fpWebGL')) {
+              const pixels = args[6];
+              if (pixels && typeof pixels.length === 'number' && pixels.length >= 8) {
+                const offset = typeof args[7] === 'number' && args[7] >= 0 ? args[7] : 0;
+                if (pixels instanceof Uint8Array || pixels instanceof Uint8ClampedArray) {
+                  if (offset + 4 < pixels.length) {
+                    pixels[offset] = (pixels[offset] + FAKE_PERSONA.canvasNoiseSeed) & 0xff;
+                    pixels[offset + 4] = (pixels[offset + 4] + ((FAKE_PERSONA.canvasNoiseSeed * 3) & 0xff)) & 0xff;
+                  }
+                } else if (pixels instanceof Float32Array) {
+                  if (offset + 4 < pixels.length) {
+                    pixels[offset] = pixels[offset] + FAKE_PERSONA.audioNoiseSeed;
+                    pixels[offset + 4] = pixels[offset + 4] - FAKE_PERSONA.audioNoiseSeed;
+                  }
+                }
+                reportFingerprint(`${label} readPixels`, `Randomized ${label} 3D readPixels shader output`);
+              }
             }
-          }
-          return origGetParam.call(this, param);
-        };
+            return res;
+          }, 'readPixels');
+        }
       };
 
       if (typeof WebGLRenderingContext !== 'undefined') {
@@ -1689,13 +1831,13 @@
     } catch (_) {}
 
     // ------------------------------------------------------------------------
-    // 4C. AudioContext / OfflineAudioContext DSP Waveform Jitter
+    // 4C. AudioContext / OfflineAudioContext / AnalyserNode DSP Waveform Jitter
     // ------------------------------------------------------------------------
     try {
       const poisonedBuffers = typeof WeakSet !== 'undefined' ? new WeakSet() : null;
       if (typeof AudioBuffer !== 'undefined' && AudioBuffer.prototype.getChannelData) {
         const origGetChannelData = AudioBuffer.prototype.getChannelData;
-        AudioBuffer.prototype.getChannelData = function (channel) {
+        AudioBuffer.prototype.getChannelData = cloakNative(function getChannelData(channel) {
           const data = origGetChannelData.call(this, channel);
           if (isFpLayerActive('fpAudio') && data && data.length > 0) {
             if (!poisonedBuffers || !poisonedBuffers.has(this)) {
@@ -1708,21 +1850,86 @@
             }
           }
           return data;
-        };
+        }, 'getChannelData');
       }
 
-      if (typeof AnalyserNode !== 'undefined' && AnalyserNode.prototype.getFloatFrequencyData) {
-        const origGetFloatFreq = AnalyserNode.prototype.getFloatFrequencyData;
-        AnalyserNode.prototype.getFloatFrequencyData = function (array) {
-          const res = origGetFloatFreq.call(this, array);
-          if (isFpLayerActive('fpAudio') && array && array.length > 0) {
-            for (let i = 0; i < array.length; i += 8) {
-              array[i] = array[i] + FAKE_PERSONA.audioNoiseSeed * 100;
+      if (typeof AudioBuffer !== 'undefined' && AudioBuffer.prototype.copyFromChannel) {
+        const origCopyFromChannel = AudioBuffer.prototype.copyFromChannel;
+        AudioBuffer.prototype.copyFromChannel = cloakNative(function copyFromChannel(destination, channelNumber, startInChannel) {
+          const res = origCopyFromChannel.call(this, destination, channelNumber, startInChannel);
+          if (isFpLayerActive('fpAudio') && destination && destination.length > 0) {
+            if (!poisonedBuffers || !poisonedBuffers.has(this)) {
+              const step = Math.max(1, Math.floor(destination.length / 64));
+              for (let i = 0; i < destination.length; i += step) {
+                destination[i] = destination[i] + FAKE_PERSONA.audioNoiseSeed * ((i % 7) - 3);
+              }
+              reportFingerprint('AudioContext DSP', `Injected sub-audible DSP noise into AudioBuffer.copyFromChannel`);
             }
-            reportFingerprint('Audio Analyser', `Randomized Audio AnalyserNode frequency spectrum`);
           }
           return res;
-        };
+        }, 'copyFromChannel');
+      }
+
+      if (typeof AnalyserNode !== 'undefined') {
+        if (AnalyserNode.prototype.getFloatFrequencyData) {
+          const origGetFloatFreq = AnalyserNode.prototype.getFloatFrequencyData;
+          AnalyserNode.prototype.getFloatFrequencyData = cloakNative(function getFloatFrequencyData(array) {
+            const res = origGetFloatFreq.call(this, array);
+            if (isFpLayerActive('fpAudio') && array && array.length > 0) {
+              for (let i = 0; i < array.length; i += 8) {
+                array[i] = array[i] + FAKE_PERSONA.audioNoiseSeed * 100;
+              }
+              reportFingerprint('Audio Analyser', `Randomized Audio AnalyserNode frequency spectrum`);
+            }
+            return res;
+          }, 'getFloatFrequencyData');
+        }
+
+        if (AnalyserNode.prototype.getByteFrequencyData) {
+          const origGetByteFreq = AnalyserNode.prototype.getByteFrequencyData;
+          AnalyserNode.prototype.getByteFrequencyData = cloakNative(function getByteFrequencyData(array) {
+            const res = origGetByteFreq.call(this, array);
+            if (isFpLayerActive('fpAudio') && array && array.length > 0) {
+              for (let i = 0; i < array.length; i += 8) {
+                const v = array[i];
+                const dir = ((FAKE_PERSONA.canvasNoiseSeed + i) & 1) ? 1 : -1;
+                array[i] = v === 0 ? 1 : v === 255 ? 254 : v + dir;
+              }
+              reportFingerprint('Audio Analyser', `Randomized Audio AnalyserNode byte frequency spectrum`);
+            }
+            return res;
+          }, 'getByteFrequencyData');
+        }
+
+        if (AnalyserNode.prototype.getFloatTimeDomainData) {
+          const origGetFloatTime = AnalyserNode.prototype.getFloatTimeDomainData;
+          AnalyserNode.prototype.getFloatTimeDomainData = cloakNative(function getFloatTimeDomainData(array) {
+            const res = origGetFloatTime.call(this, array);
+            if (isFpLayerActive('fpAudio') && array && array.length > 0) {
+              for (let i = 0; i < array.length; i += 8) {
+                array[i] = array[i] + FAKE_PERSONA.audioNoiseSeed * ((i % 7) - 3);
+              }
+              reportFingerprint('Audio Analyser', `Randomized Audio AnalyserNode float time-domain waveform`);
+            }
+            return res;
+          }, 'getFloatTimeDomainData');
+        }
+
+        if (AnalyserNode.prototype.getByteTimeDomainData) {
+          const origGetByteTime = AnalyserNode.prototype.getByteTimeDomainData;
+          AnalyserNode.prototype.getByteTimeDomainData = cloakNative(function getByteTimeDomainData(array) {
+            const res = origGetByteTime.call(this, array);
+            if (isFpLayerActive('fpAudio') && array && array.length > 0) {
+              for (let i = 0; i < array.length; i += 8) {
+                const v = array[i];
+                const dir = ((FAKE_PERSONA.canvasNoiseSeed + i) & 1) ? 1 : -1;
+                array[i] = v === 0 ? 1 : v === 255 ? 254 : v + dir;
+              }
+              reportFingerprint('Audio Analyser', `Randomized Audio AnalyserNode byte time-domain waveform`);
+            }
+            return res;
+          }, 'getByteTimeDomainData');
+        }
       }
     } catch (_) {}
 
@@ -1788,7 +1995,7 @@
       // Chrome High-Entropy User-Agent Client Hints
       if (navigator.userAgentData && typeof navigator.userAgentData.getHighEntropyValues === 'function') {
         const origGetHighEntropy = navigator.userAgentData.getHighEntropyValues.bind(navigator.userAgentData);
-        navigator.userAgentData.getHighEntropyValues = async function (hints) {
+        navigator.userAgentData.getHighEntropyValues = cloakNative(async function getHighEntropyValues(hints) {
           const realVals = await origGetHighEntropy(hints);
           if (!isFpLayerActive('fpHardware') || !realVals || typeof realVals !== 'object') {
             return realVals;
@@ -1800,13 +2007,13 @@
           if ('model' in spoofed) spoofed.model = '';
           reportFingerprint('UA Client Hints', `Spoofed high-entropy CPU/OS Client Hints (${FAKE_PERSONA.architecture}, OS v${FAKE_PERSONA.platformVersion})`);
           return spoofed;
-        };
+        }, 'getHighEntropyValues');
       }
 
       // Battery Status API Cloaking
       if (typeof navigator.getBattery === 'function') {
         const origGetBattery = navigator.getBattery.bind(navigator);
-        navigator.getBattery = async function () {
+        navigator.getBattery = cloakNative(async function getBattery() {
           if (!isFpLayerActive('fpHardware')) {
             return origGetBattery();
           }
@@ -1826,13 +2033,13 @@
               return true;
             }
           };
-        };
+        }, 'getBattery');
       }
 
       // Media Devices Enumeration Hardware ID Cloaking
       if (navigator.mediaDevices && typeof navigator.mediaDevices.enumerateDevices === 'function') {
         const origEnumerate = navigator.mediaDevices.enumerateDevices.bind(navigator.mediaDevices);
-        navigator.mediaDevices.enumerateDevices = async function () {
+        navigator.mediaDevices.enumerateDevices = cloakNative(async function enumerateDevices() {
           const devices = await origEnumerate();
           if (!isFpLayerActive('fpHardware') || !Array.isArray(devices)) {
             return devices;
@@ -1852,7 +2059,38 @@
               };
             }
           }));
-        };
+        }, 'enumerateDevices');
+      }
+    } catch (_) {}
+
+    // ------------------------------------------------------------------------
+    // 4F. Fightback Radar — Passive Emerging Tracking Vector Probes (WebGPU, WebRTC)
+    // ------------------------------------------------------------------------
+    try {
+      if (navigator.gpu && typeof navigator.gpu.requestAdapter === 'function') {
+        const origRequestAdapter = navigator.gpu.requestAdapter.bind(navigator.gpu);
+        navigator.gpu.requestAdapter = cloakNative(function requestAdapter(...args) {
+          reportFightback(
+            'probe:webgpu',
+            'emerging-vector',
+            'Emerging Vector: Site probed WebGPU hardware adapter (navigator.gpu.requestAdapter)',
+            'info'
+          );
+          return origRequestAdapter(...args);
+        }, 'requestAdapter');
+      }
+
+      if (typeof RTCPeerConnection !== 'undefined' && RTCPeerConnection.prototype.createOffer) {
+        const origCreateOffer = RTCPeerConnection.prototype.createOffer;
+        RTCPeerConnection.prototype.createOffer = cloakNative(function createOffer(...args) {
+          reportFightback(
+            'probe:webrtc',
+            'emerging-vector',
+            'WebRTC Probe: Site invoked RTCPeerConnection.createOffer() (potential local IP probe)',
+            'info'
+          );
+          return origCreateOffer.apply(this, args);
+        }, 'createOffer');
       }
     } catch (_) {}
   }

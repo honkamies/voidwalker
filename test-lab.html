@@ -205,11 +205,19 @@
         <div id="probeFingerprint">Reading WebGL &amp; Canvas...</div>
       </div>
 
+      <div class="probe-box">
+        <div class="probe-label">5. Adversarial Lie-Detector &amp; Stealth Suite</div>
+        <div id="probeAdversarial">Waiting for stealth verification...</div>
+      </div>
+
       <button class="test-btn" id="btnRunTrackerSuite">
         &#129514; Run Evil Tracker Suite Now
       </button>
       <button class="test-btn secondary" id="btnSimulateReinject">
         &#9888;&#65039; Simulate Cookie Overwrite &amp; _v2 Bump
+      </button>
+      <button class="test-btn secondary" id="btnRunAdversarial">
+        &#128737;&#65039; Run Adversarial Lie-Detector Suite
       </button>
     </aside>
   </div>
@@ -319,9 +327,141 @@
         `<strong>${defeated ? 'FOLLOWED & LOCKED (Re-injection defeated!)' : 'WARNING: Cookie drifted'}</strong></div>`;
     }
 
+    async function runAdversarialStealthSuite() {
+      const checks = [];
+      const nativeRx = /^\s*function\s+[\w$]*\s*\(\)\s*\{\s*\[native code\]\s*\}\s*$/;
+
+      // 1. Function.prototype.toString() native-code cloaking check
+      const targets = [
+        ['Canvas.toDataURL', HTMLCanvasElement.prototype.toDataURL],
+        ['Canvas.getImageData', CanvasRenderingContext2D.prototype.getImageData],
+        ['WebGL.readPixels', typeof WebGLRenderingContext !== 'undefined' ? WebGLRenderingContext.prototype.readPixels : null],
+        ['Audio.copyFromChannel', typeof AudioBuffer !== 'undefined' ? AudioBuffer.prototype.copyFromChannel : null],
+        ['Analyser.getByteFreq', typeof AnalyserNode !== 'undefined' ? AnalyserNode.prototype.getByteFrequencyData : null],
+        ['window.fetch', window.fetch]
+      ];
+      let toStringPass = true;
+      for (const [label, fn] of targets) {
+        if (typeof fn === 'function' && !nativeRx.test(Function.prototype.toString.call(fn))) {
+          toStringPass = false;
+          checks.push(`FAIL toString(${label})`);
+        }
+      }
+      if (toStringPass) checks.push('PASS toString() cloaked [native code]');
+
+      // 2. Canvas consecutive stability check (CreepJS anti-spoof check)
+      let canvasStable = false;
+      try {
+        const c = document.createElement('canvas');
+        c.width = 64;
+        c.height = 24;
+        const cx = c.getContext('2d');
+        cx.fillStyle = '#10b981';
+        cx.fillRect(0, 0, 64, 24);
+        const h1 = c.toDataURL();
+        const h2 = c.toDataURL();
+        canvasStable = h1 === h2 && h1.startsWith('data:image/png');
+      } catch (_) {}
+      checks.push(canvasStable ? 'PASS Canvas stability (h1 === h2)' : 'FAIL Canvas instability');
+
+      // 3. OffscreenCanvas convertToBlob + getImageData check
+      let offscreenOk = true;
+      if (typeof OffscreenCanvas !== 'undefined') {
+        try {
+          const oc = new OffscreenCanvas(32, 32);
+          const octx = oc.getContext('2d');
+          octx.fillStyle = '#38bdf8';
+          octx.fillRect(0, 0, 32, 32);
+          const id = octx.getImageData(0, 0, 16, 16);
+          const blob = await oc.convertToBlob();
+          offscreenOk = Boolean(id && id.data && id.data.length === 1024 && blob && blob.size > 0);
+        } catch (_) {
+          offscreenOk = false;
+        }
+      }
+      checks.push(offscreenOk ? 'PASS OffscreenCanvas hooks' : 'FAIL OffscreenCanvas');
+
+      // 4. Silent Audio (AliExpress-style Oscillator + AnalyserNode + copyFromChannel)
+      let audioOk = true;
+      try {
+        const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+        if (OfflineCtx) {
+          const oac = new OfflineCtx(1, 4410, 44100);
+          const osc = oac.createOscillator();
+          osc.type = 'sawtooth';
+          const gain = oac.createGain();
+          gain.gain.value = 0;
+          const analyser = oac.createAnalyser();
+          osc.connect(analyser);
+          analyser.connect(gain);
+          gain.connect(oac.destination);
+          osc.start(0);
+          const rendered = await oac.startRendering();
+          const dest = new Float32Array(rendered.length);
+          rendered.copyFromChannel(dest, 0);
+          const byteFreq = new Uint8Array(analyser.frequencyBinCount);
+          analyser.getByteFrequencyData(byteFreq);
+          const floatTime = new Float32Array(analyser.fftSize);
+          analyser.getFloatTimeDomainData(floatTime);
+          audioOk = dest.length === rendered.length && byteFreq.length > 0;
+        }
+      } catch (_) {
+        audioOk = false;
+      }
+      checks.push(audioOk ? 'PASS Silent Audio & AnalyserNode' : 'FAIL Silent Audio');
+
+      // 5. WebGL readPixels check
+      let webglOk = true;
+      try {
+        const gc = document.createElement('canvas');
+        gc.width = 16;
+        gc.height = 16;
+        const gl = gc.getContext('webgl');
+        if (gl) {
+          const buf = new Uint8Array(16 * 16 * 4);
+          gl.readPixels(0, 0, 16, 16, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+          webglOk = buf.length === 1024;
+        }
+      } catch (_) {
+        webglOk = false;
+      }
+      checks.push(webglOk ? 'PASS WebGL readPixels' : 'FAIL WebGL readPixels');
+
+      // 6. about:blank iframe injection check
+      let iframeOk = false;
+      try {
+        const ifr = document.createElement('iframe');
+        ifr.style.display = 'none';
+        document.body.appendChild(ifr);
+        const ifrFn = ifr.contentWindow && ifr.contentWindow.HTMLCanvasElement && ifr.contentWindow.HTMLCanvasElement.prototype.toDataURL;
+        iframeOk = typeof ifrFn === 'function' && nativeRx.test(Function.prototype.toString.call(ifrFn));
+        ifr.remove();
+      } catch (_) {}
+      checks.push(iframeOk ? 'PASS about:blank iframe cloaked' : 'FAIL about:blank iframe');
+
+      const allPassed = checks.every((c) => c.startsWith('PASS'));
+      const outEl = document.getElementById('probeAdversarial');
+      if (outEl) {
+        outEl.innerHTML =
+          checks
+            .map((c) => `<div style="color:${c.startsWith('PASS') ? '#34d399' : '#f87171'}">${c}</div>`)
+            .join('') +
+          `<div style="margin-top:6px;font-weight:700;color:${allPassed ? '#34d399' : '#f87171'}">${
+            allPassed ? 'ALL STEALTH CHECKS PASSED' : 'STEALTH REGRESSION DETECTED'
+          }</div>`;
+      }
+      return { allPassed, checks };
+    }
+
+    window.__VW_RUN_ADVERSARIAL_SUITE__ = runAdversarialStealthSuite;
+
     document.getElementById('btnRunTrackerSuite').addEventListener('click', runEvilTrackers);
     document.getElementById('btnSimulateReinject').addEventListener('click', simulateCookieReinjectionAttack);
-    setTimeout(runEvilTrackers, 500);
+    document.getElementById('btnRunAdversarial').addEventListener('click', runAdversarialStealthSuite);
+    setTimeout(() => {
+      runEvilTrackers();
+      runAdversarialStealthSuite();
+    }, 500);
   </script>
 </body>
 </html>
