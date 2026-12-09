@@ -4,6 +4,14 @@ All notable changes to the Voidwalker browser extension are documented in this f
 
 ---
 
+## [v1.1.5] - 2026-12-09
+
+### 🐛 Fixed
+- **AliExpress Product Page Loading (AWSC Signed Envelopes):**
+  - Exempted Alibaba's signed AWSC anti-bot envelopes (`isg`, `umidToken`, `tfstk`) from raw cookie mutation in `SAFE_KEY_PATTERNS` and `SAFE_COOKIE_NAMES`. Because `awsc.js` signs our already-spoofed Canvas, WebGL, Audio, and Battery fingerprints inside `isg`, leaving the signed envelope intact lets AliExpress product pages load cleanly while still feeding Alibaba a fake hardware profile and poisoned `cna` / `ali_apache_id` tracking cookies.
+
+---
+
 ## [v1.1.4] - 2026-12-09
 
 ### 🐛 Fixed
