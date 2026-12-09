@@ -4,6 +4,15 @@ All notable changes to the Voidwalker browser extension are documented in this f
 
 ---
 
+## [v1.1.4] - 2026-12-09
+
+### 🐛 Fixed
+- **AliExpress / Alibaba Product Page "Illegal Request" Compatibility (Without Disabling Protection):**
+  - Exempted Alibaba MTOP cryptographic HMAC request-signing & session cookies (`_m_h5_tk`, `_m_h5_tk_enc`, `_tb_token_`, `x5sec`, `x5secdata`, `acs_usuc_t`, `aep_usuc_f`, `aep_common_f`, `xman_t`, `xman_f`, `xman_us_f`, `intl_locale`, `ali_us_f`) in `SAFE_KEY_PATTERNS` and `SAFE_COOKIE_NAMES` so product detail API calls no longer fail server-side HMAC verification (`Uncaught (in promise) Object` / illegal request errors).
+  - Explicitly added AliExpress's pure tracking identifiers (`cna`, `ali_apache_track`, `ali_apache_id`, `_bl_uid`) to `TRACKER_KEY_PATTERNS` and `TRACKER_COOKIE_NAMES` so tracking cookies, silent audio, Canvas, WebGL, and hardware fingerprints remain 100% poisoned on AliExpress.
+
+---
+
 ## [v1.1.3] - 2026-12-09
 
 ### 🚀 Added
