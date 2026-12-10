@@ -99,10 +99,47 @@
 
   // Automatic Persona Lifecycle & Time-To-Live (2 Hours)
   const PERSONA_TTL_MS = 2 * 60 * 60 * 1000;
+  const TAB_PERSONA_STORAGE_KEY = '__vw_tab_persona_v1__';
   let personaCreatedAt = Date.now();
 
-  // Generate a disposable per-page-load fake persona
-  const FAKE_PERSONA = generateFakePersona();
+  function loadOrCreateTabPersona() {
+    const now = Date.now();
+    try {
+      const raw = window.sessionStorage && window.sessionStorage.getItem(TAB_PERSONA_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.persona && parsed.createdAt && (now - parsed.createdAt) < PERSONA_TTL_MS) {
+          personaCreatedAt = parsed.createdAt;
+          return parsed.persona;
+        }
+      }
+    } catch (_) {}
+    const fresh = generateFakePersona();
+    personaCreatedAt = now;
+    try {
+      if (window.sessionStorage) {
+        window.sessionStorage.setItem(
+          TAB_PERSONA_STORAGE_KEY,
+          JSON.stringify({ createdAt: personaCreatedAt, persona: fresh })
+        );
+      }
+    } catch (_) {}
+    return fresh;
+  }
+
+  function persistTabPersona(personaObj) {
+    try {
+      if (window.sessionStorage) {
+        window.sessionStorage.setItem(
+          TAB_PERSONA_STORAGE_KEY,
+          JSON.stringify({ createdAt: personaCreatedAt, persona: personaObj })
+        );
+      }
+    } catch (_) {}
+  }
+
+  // Generate or reuse a consistent per-tab fake persona across main frame & iframes
+  const FAKE_PERSONA = loadOrCreateTabPersona();
 
   function autoRotatePersonaIfNeeded() {
     if (!config.enabled || !config.cookieMutator) return;
@@ -110,6 +147,7 @@
     if (now - personaCreatedAt >= PERSONA_TTL_MS) {
       personaCreatedAt = now;
       Object.assign(FAKE_PERSONA, generateFakePersona());
+      persistTabPersona(FAKE_PERSONA);
       rotateAllLedgerCookiesToNewPersona();
       emitEvent('PERSONA_ROTATED', {
         summary: `Auto-Rotated Fake ID \u2192 ${FAKE_PERSONA.uuid.slice(0, 8)}... (2h TTL Expired)`
@@ -138,21 +176,47 @@
       });
 
     const screens = [
+      { w: 1366, h: 768, dpr: 1 },
+      { w: 1440, h: 900, dpr: 1 },
+      { w: 1536, h: 864, dpr: 1.25 },
+      { w: 1680, h: 1050, dpr: 1 },
       { w: 1920, h: 1080, dpr: 1 },
       { w: 2560, h: 1440, dpr: 1.25 },
-      { w: 1536, h: 864, dpr: 1.25 },
-      { w: 1440, h: 900, dpr: 2 },
-      { w: 1680, h: 1050, dpr: 1 },
-      { w: 1366, h: 768, dpr: 1 }
+      { w: 3840, h: 2160, dpr: 1.5 }
     ];
-    const gpus = [
-      { vendor: 'Google Inc. (NVIDIA)', renderer: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)' },
-      { vendor: 'Google Inc. (Intel)', renderer: 'ANGLE (Intel, Intel(R) Iris(R) Xe Graphics Direct3D11 vs_5_0 ps_5_0, D3D11)' },
-      { vendor: 'Google Inc. (AMD)', renderer: 'ANGLE (AMD, AMD Radeon RX 6700 XT Direct3D11 vs_5_0 ps_5_0, D3D11)' },
-      { vendor: 'Google Inc. (Apple)', renderer: 'ANGLE (Apple, Apple M2, OpenGL 4.1)' }
-    ];
-    const osVersions = ['10.0.0', '13.0.0', '14.4.0', '15.0.0'];
-    const architectures = ['x86', 'arm'];
+
+    // Guarantee physically valid screen geometry: screen.width >= innerWidth & screen.height >= innerHeight
+    const minW = Math.max(window.innerWidth || 0, window.outerWidth || 0, 1280);
+    const minH = Math.max(window.innerHeight || 0, window.outerHeight || 0, 720);
+    const validScreens = screens.filter((s) => s.w >= minW && s.h >= minH);
+    const screenPool = validScreens.length > 0 ? validScreens : [{ w: Math.max(1920, minW), h: Math.max(1080, minH), dpr: 1 }];
+
+    // OS-consistent GPU & architecture pool so we never spoof Apple M2 on Windows or Direct3D11 on macOS
+    const ua = (navigator.userAgent || '').toLowerCase();
+    const isMac = /mac os x|macintosh/.test(ua);
+    const isLinux = /linux/.test(ua) && !/android/.test(ua);
+
+    const gpus = isMac
+      ? [
+          { vendor: 'Google Inc. (Apple)', renderer: 'ANGLE (Apple, Apple M1, OpenGL 4.1)' },
+          { vendor: 'Google Inc. (Apple)', renderer: 'ANGLE (Apple, Apple M2, OpenGL 4.1)' },
+          { vendor: 'Google Inc. (Apple)', renderer: 'ANGLE (Apple, Apple M3, OpenGL 4.1)' }
+        ]
+      : isLinux
+        ? [
+            { vendor: 'Google Inc. (Intel)', renderer: 'ANGLE (Intel, Mesa Intel(R) Xe Graphics (TGL GT2), OpenGL 4.6)' },
+            { vendor: 'Google Inc. (AMD)', renderer: 'ANGLE (AMD, AMD Radeon RX 6700 XT (radeonsi), OpenGL 4.6)' },
+            { vendor: 'Google Inc. (NVIDIA)', renderer: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3060/PCIe/SSE2, OpenGL 4.6)' }
+          ]
+        : [
+            { vendor: 'Google Inc. (NVIDIA)', renderer: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)' },
+            { vendor: 'Google Inc. (NVIDIA)', renderer: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Direct3D11 vs_5_0 ps_5_0, D3D11)' },
+            { vendor: 'Google Inc. (Intel)', renderer: 'ANGLE (Intel, Intel(R) Iris(R) Xe Graphics Direct3D11 vs_5_0 ps_5_0, D3D11)' },
+            { vendor: 'Google Inc. (AMD)', renderer: 'ANGLE (AMD, AMD Radeon RX 6700 XT Direct3D11 vs_5_0 ps_5_0, D3D11)' }
+          ];
+
+    const osVersions = isMac ? ['13.6.0', '14.5.0', '15.1.0'] : isLinux ? ['6.5.0', '6.8.0'] : ['10.0.0', '15.0.0'];
+    const architectures = isMac ? ['arm'] : ['x86'];
     const decoyTopics = [
       'industrial-hydraulic-excavators',
       'organic-beekeeping-supplies',
@@ -172,7 +236,7 @@
       'https://www.bing.com/'
     ];
 
-    const pickedScreen = screens[randInt(0, screens.length - 1)];
+    const pickedScreen = screenPool[randInt(0, screenPool.length - 1)];
     const pickedGpu = gpus[randInt(0, gpus.length - 1)];
     const tsSec = Math.floor(Date.now() / 1000) - randInt(3600, 86400 * 30);
 
@@ -259,6 +323,7 @@
     } else if (data.type === 'ROTATE_PERSONA') {
       personaCreatedAt = Date.now();
       Object.assign(FAKE_PERSONA, generateFakePersona());
+      persistTabPersona(FAKE_PERSONA);
       rotateAllLedgerCookiesToNewPersona();
       emitEvent('PERSONA_ROTATED', {
         summary: `Manually Rotated Fake ID \u2192 ${FAKE_PERSONA.uuid.slice(0, 8)}... (${FAKE_PERSONA.screen.w}x${FAKE_PERSONA.screen.h})`
@@ -719,7 +784,7 @@
 
   // Functional & consent-unlock cookies that MUST remain intact so walls stay unlocked & logins work
   const SAFE_KEY_PATTERNS =
-    /^(?:euconsent-v2|consentDate|sammio-init-time|test[_-]?0\.|__.*test__|OptanonAlertBoxClosed|OptanonConsent|CookieConsent|_sp_v1_data|_sp_v1_ss|_sp_v1_opt|_sp_su|_sp_local_state|_sp_non_keyed_local_state|sp_tcfv2|didomi_token|didomi_dcs|PHPSESSID|JSESSIONID|ASP\.NET_SessionId|connect\.sid|__Host-.*|__Secure-.*|csrf.*|xsrf.*|auth.*|session.*|login.*|cart.*|theme.*|lang.*|locale.*|cf_clearance|__cf_bm|SAPISID|APISID|SSID|HSID|SID|SIDCC|NID|AEC|GAPS|LSID|OTZ|SOCS|CONSENT|1P_JAR|SNID|ANID|OGPC|OGP|SEARCH_SAMESITE|ACCOUNT_CHOOSER|LOGIN_INFO|SMSV|PM_V2|COMPASS|PREF|YSC|VISITOR_INFO1_LIVE|VISITOR_PRIVACY_METADATA|SECURE_CROSS_ACCOUNT_AUTH_TOKEN|ESTSAUTH.*|ESTSAUTHPERSISTENT|ESTSAUTHLIGHT|SignInStateCookie|MSPOK|buid|fpc|myacinfo|dqsid|ubid-main|at-main|sess-at-main|_m_h5_tk|_m_h5_tk_enc|_tb_token_|x5sec|x5secdata|acs_usuc_t|aep_usuc_f|aep_common_f|xman_t|xman_f|xman_us_f|intl_locale|ali_us_f|isg|umidToken|tfstk)$/i;
+    /^(?:__vw_.*|euconsent-v2|consentDate|sammio-init-time|test[_-]?0\.|__.*test__|OptanonAlertBoxClosed|OptanonConsent|CookieConsent|_sp_v1_data|_sp_v1_ss|_sp_v1_opt|_sp_su|_sp_local_state|_sp_non_keyed_local_state|sp_tcfv2|didomi_token|didomi_dcs|PHPSESSID|JSESSIONID|ASP\.NET_SessionId|connect\.sid|__Host-.*|__Secure-.*|csrf.*|xsrf.*|auth.*|session.*|login.*|cart.*|theme.*|lang.*|locale.*|cf_clearance|__cf_bm|SAPISID|APISID|SSID|HSID|SID|SIDCC|NID|AEC|GAPS|LSID|OTZ|SOCS|CONSENT|1P_JAR|SNID|ANID|OGPC|OGP|SEARCH_SAMESITE|ACCOUNT_CHOOSER|LOGIN_INFO|SMSV|PM_V2|COMPASS|PREF|YSC|VISITOR_INFO1_LIVE|VISITOR_PRIVACY_METADATA|SECURE_CROSS_ACCOUNT_AUTH_TOKEN|ESTSAUTH.*|ESTSAUTHPERSISTENT|ESTSAUTHLIGHT|SignInStateCookie|MSPOK|buid|fpc|myacinfo|dqsid|ubid-main|at-main|sess-at-main|_m_h5_tk|_m_h5_tk_enc|_tb_token_|x5sec|x5secdata|acs_usuc_t|aep_usuc_f|aep_common_f|xman_t|xman_f|xman_us_f|intl_locale|ali_us_f|isg|umidToken|tfstk)$/i;
 
   // Tracker cookie name patterns (matches versioned suffixes like _ga_ABC123, _sp_v2_uid, consentUUID_v2, Sammio sammio-bsid, Chartbeat _cb, Cxense cX_, Piano _pcid, etc.)
   const TRACKER_KEY_PATTERNS =
@@ -908,6 +973,40 @@
       return { poisonedVal: cleanVal, isDeletion: true, entry: null };
     }
 
+    // Check cross-frame poisoned values in sessionStorage so iframes never double-mutate a cookie
+    let sharedPoisoned = null;
+    try {
+      const rawMap = window.sessionStorage && window.sessionStorage.getItem('__vw_poisoned_cookies_v1__');
+      if (rawMap) {
+        const parsed = JSON.parse(rawMap);
+        if (parsed && parsed[cleanKey] && parsed[cleanKey] === cleanVal) {
+          sharedPoisoned = parsed[cleanKey];
+        }
+      }
+    } catch (_) {}
+
+    if (sharedPoisoned) {
+      ourPoisonedValues.add(sharedPoisoned);
+      if (!entry) {
+        entry = {
+          name: cleanKey,
+          family,
+          originalFirstSeen: cleanVal,
+          lastSiteAttemptedVal: cleanVal,
+          poisonedVal: sharedPoisoned,
+          versionCount: 1,
+          reInjectionsBlocked: 0,
+          wasClearedBySite: false,
+          attrs: rawAttrTail || '; path=/',
+          updatedAt: Date.now(),
+          lastReportedAt: Date.now()
+        };
+        cookieLedger.set(cleanKey, entry);
+        familyLedger.set(family, entry);
+      }
+      return { poisonedVal: sharedPoisoned, isReInjection: false, alreadyOurs: true, entry };
+    }
+
     // If incomingVal is ALREADY our poisoned value, do not re-mutate!
     if (entry && cleanVal === entry.poisonedVal) {
       return { poisonedVal: entry.poisonedVal, isReInjection: false, alreadyOurs: true, entry };
@@ -931,6 +1030,14 @@
     }
 
     ourPoisonedValues.add(poisonedVal);
+    try {
+      if (window.sessionStorage) {
+        const rawMap = window.sessionStorage.getItem('__vw_poisoned_cookies_v1__');
+        const map = rawMap ? JSON.parse(rawMap) : {};
+        map[cleanKey] = poisonedVal;
+        window.sessionStorage.setItem('__vw_poisoned_cookies_v1__', JSON.stringify(map));
+      }
+    } catch (_) {}
 
     if (!entry) {
       const inheritedVersion = familyEntry ? familyEntry.versionCount + 1 : 1;
@@ -1495,6 +1602,8 @@
       }, 'sendBeacon');
     }
 
+    const SIGNED_API_REGEX = /[?&](sign|signature|sig|hmac|x-sign)=|\/h5\/mtop\./i;
+
     if (window.fetch) {
       const origFetch = window.fetch.bind(window);
       window.fetch = cloakNative(function fetch(input, init) {
@@ -1525,6 +1634,9 @@
             });
           });
         }
+        if (SIGNED_API_REGEX.test(urlStr)) {
+          return origFetch(input, init);
+        }
         const safeInput = typeof input === 'string' ? scrubLedgerValuesFromString(input) : input;
         const safeInit =
           init && typeof init.body === 'string'
@@ -1542,10 +1654,14 @@
 
     XMLHttpRequest.prototype.open = cloakNative(function open(method, url, ...rest) {
       this.__cgUrl = url;
+      this.__cgIsSignedApi = typeof url === 'string' && SIGNED_API_REGEX.test(url);
       if (config.enabled && config.telemetryPoisoner && isTrackerEndpoint(url)) {
         this.__cgIsTracker = true;
         const poisonedUrl = poisonUrlParams(url);
         return origOpen.call(this, method, poisonedUrl, ...rest);
+      }
+      if (this.__cgIsSignedApi) {
+        return origOpen.call(this, method, url, ...rest);
       }
       const safeUrl = typeof url === 'string' ? scrubLedgerValuesFromString(url) : url;
       return origOpen.call(this, method, safeUrl, ...rest);
@@ -1568,6 +1684,9 @@
           summary: `Poisoned XHR \u2192 ${host} (injected decoy metrics)`
         });
         return origSend.call(this, poisonPayloadBody(body));
+      }
+      if (this.__cgIsSignedApi) {
+        return origSend.call(this, body);
       }
       const safeBody = typeof body === 'string' ? scrubLedgerValuesFromString(body) : body;
       return origSend.call(this, safeBody);

@@ -4,6 +4,17 @@ All notable changes to the Voidwalker browser extension are documented in this f
 
 ---
 
+## [v1.1.6] - 2026-12-10
+
+### 🐛 Fixed
+- **Eliminated Impossible Hardware/OS Contradictions & Cross-Frame Desync (Anti-Bot Bypass Fix):**
+  - **OS-Consistent GPU & Architecture Pool:** Filtered WebGL GPU vendor/renderer, `platformVersion`, and CPU `architecture` by the host OS so Windows never spoofs `Apple M2 / OpenGL 4.1` or `arm` on `Win64; x64`, and macOS never spoofs `Direct3D11`.
+  - **Physically Valid Screen Geometry:** Constrained spoofed `window.screen` dimensions so `screen.width >= window.innerWidth` and `screen.height >= window.innerHeight` always holds (preventing anti-bot flags from `1366x768` screens inside `1920px` browser windows).
+  - **Cross-Frame Persona & Cookie Ledger Sync (`sessionStorage`):** Synchronized `FAKE_PERSONA` and poisoned cookie values across the main frame and all same-origin / `about:blank` iframes so iframes report the exact same GPU, Canvas seed, and cookie IDs without double-mutating cookies.
+  - **Signed API Preservation:** Skipped URL/body ledger scrubbing on non-tracker requests containing cryptographic signature parameters (`sign=`, `signature=`, `hmac=`, `/h5/mtop.`) so signed e-commerce/banking API calls (such as AliExpress product data endpoints) never fail server-side HMAC verification.
+
+---
+
 ## [v1.1.5] - 2026-12-09
 
 ### 🐛 Fixed
